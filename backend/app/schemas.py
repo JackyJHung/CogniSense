@@ -208,6 +208,11 @@ class EveningCheckinCreate(BaseModel):
     recalled_activities: str
     association_responses: list[AssociationResponse]
 
+    # Optional self-report. Omitted means "not reported", never "fine".
+    sleep_hours: Optional[float] = Field(None, ge=0, le=16)
+    mood: Optional[int] = Field(None, ge=1, le=5)
+    feeling_unwell: Optional[bool] = None
+
 
 class EveningCheckinOut(BaseModel):
     id: int
@@ -218,6 +223,9 @@ class EveningCheckinOut(BaseModel):
     daily_cognitive_score: Optional[float]
     behavioral_biomarker_score: Optional[float]
     speech_biomarker_score: Optional[float]
+    sleep_hours: Optional[float] = None
+    mood: Optional[int] = None
+    feeling_unwell: Optional[bool] = None
     disclaimer: str
 
 
@@ -254,6 +262,20 @@ class RiskComparisonOut(BaseModel):
     # implying an all-clear.
     inconclusive: bool = False
     inconclusive_reason: Optional[str] = None
+
+    # Days in the period the user reported feeling unwell or sleeping under 5
+    # hours. A drop that disappears without them is reported as inconclusive.
+    confounded_days: int = 0
+
+    # Prospective memory (the reminder checks), judged by the same rule: a
+    # change counts only when its interval excludes zero. It can raise the
+    # attention warning on its own; it is never folded into the daily score.
+    prospective_checks: int = 0
+    prospective_change_pct: Optional[float] = None
+    prospective_change_ci_low_pct: Optional[float] = None
+    prospective_change_ci_high_pct: Optional[float] = None
+    prospective_concern: bool = False
+    prospective_note: Optional[str] = None
 
     suggestions: list[str]
     citations: list[str]

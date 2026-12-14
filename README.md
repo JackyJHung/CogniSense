@@ -141,6 +141,20 @@ instead.
 Neither the virtualenv nor `node_modules` is committed; create them. The backend
 runs on Python 3.11 (what CI and the production image use) or 3.12.
 
+### Quick start (one command)
+
+`dev.py` at the repo root does the steps below for you, on Windows, macOS and
+Linux. It needs only Python 3.11+ and Node.js LTS.
+
+```bash
+python dev.py setup     # venv, Python + npm packages, demo models
+python dev.py run       # API on :8000 and web app on :5173; Ctrl+C stops both
+python dev.py test      # backend tests
+python dev.py desktop   # Tkinter client (with `run` going in another terminal)
+```
+
+The manual steps follow, for when you want each piece on its own.
+
 ### Backend
 ```bash
 cd backend
@@ -303,6 +317,37 @@ average whose whole interval lies below 0.35. Too little data — fewer than 14
 scored days, no scored days in the period, or no baseline yet — is reported as
 **not enough to say yet**, never as a silent all-clear. Both endpoints run the
 same analysis on the same inputs, so the chart and the report cannot disagree.
+
+Three things keep the trend from mistaking noise for decline:
+
+- **Practice warm-up.** The first 3 days of a repeated memory task are partly
+  learning the task, so scores climb. When at least 10 earlier days exist,
+  those first 3 are left out of the baseline (`daily_scores.WARMUP_DAYS`), so a
+  depressed baseline cannot hide a later drop.
+- **Item rotation.** Each morning prefers the images this user has seen least
+  in the last 6 mornings, and never shows two with the same cue word ("time"
+  for watch and clock), which used to make the evening test ambiguous
+  (`app/item_selection.py`).
+- **Bad days.** The evening test optionally asks hours slept, mood and whether
+  the user feels unwell. A day with under 5 hours of sleep or reported illness
+  is kept and charted, but a warning must survive with those days removed;
+  if it does not, the report says "not enough to say yet" and why.
+
+Answers are graded leniently (`app/ml/answer_matching.py`): case, articles,
+plurals, same-object synonyms ("mug" for cup) and small typos on words of 4+
+letters count as correct. A different object never does. Each graded answer
+records how it matched.
+
+The risk report also carries **prospective memory**, the reminder checks in
+`/reminders`, judged by the same interval rule and minimum of 14 checks. A clear
+drop there raises the attention warning on its own. It is reported beside the
+daily score, never folded into it.
+
+Peer benchmarks scale the age-band prevalence by each group's prevalence
+divided by the all-groups average, so the age band's average is preserved.
+Sex does not change the figure within an age band: the higher prevalence in
+women is mostly longevity, which the age band already holds (Alzheimer's
+Association 2025). No figure exceeds 50%.
 
 The trend chart draws each day's score as a dot, the 7-day average as a line
 with its 95% interval as a band, and the baseline as a reference line. Days
@@ -645,6 +690,8 @@ database of its own.
   stand-in.
 - **Notifications need the backend running.** There is no delivery while the
   server is stopped — see the table above.
+- **No camera input.** The original spec mentions camera-based biomarkers;
+  none are implemented, and nothing in the scoring uses video.
 - **The association pictures are placeholders.** Each cue is shown with its
   object's name under a generic picture icon; the image files the pool names
   (`apple.png`, …) are not part of the project.
@@ -655,7 +702,8 @@ database of its own.
   which need data-access approval, under ethics review. `app/ml/validate.py` is
   written so that swapping `synthetic_cohort()` for a real labelled loader is the
   only change required.
-- **Semantic recall matching.** Recall is matched by token overlap, not meaning.
+- **Semantic recall matching.** Activity and reminder recall are matched by token overlap, not meaning
+  (image answers now accept synonyms and typos; see [Reports and trends](#reports-and-trends)).
   "Ring the dentist" only matches "call the dentist about the crown" because
   "dentist" is a distinctive word; a paraphrase sharing no words is scored as
   forgotten. Lemma matching or sentence embeddings would fix it, at the cost of

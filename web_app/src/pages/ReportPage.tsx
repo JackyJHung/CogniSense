@@ -102,6 +102,32 @@ export function ReportPage() {
             />
           )}
 
+          {(data.prospective_note || (data.confounded_days ?? 0) > 0) && (
+            <GroupedList header="Also considered">
+              {data.prospective_note && !data.prospective_concern && (
+                <ListRow
+                  title="Reminder recall"
+                  subtitle={
+                    data.prospective_change_pct != null &&
+                    data.prospective_change_ci_low_pct != null &&
+                    data.prospective_change_ci_high_pct != null
+                      ? `${data.prospective_note} Change: ${signed(data.prospective_change_pct)} (95% range ${signed(
+                          data.prospective_change_ci_low_pct,
+                        )} to ${signed(data.prospective_change_ci_high_pct)})`
+                      : data.prospective_note
+                  }
+                />
+              )}
+              {(data.confounded_days ?? 0) > 0 && (
+                <ListRow
+                  title="Days with poor sleep or illness"
+                  value={String(data.confounded_days)}
+                  subtitle="A drop that only shows on these days is not treated as a warning."
+                />
+              )}
+            </GroupedList>
+          )}
+
           <TrendReport userId={user.id} />
 
           <GroupedList header="Suggestions" footer="From the 14 Lancet 2024 modifiable risk factors.">

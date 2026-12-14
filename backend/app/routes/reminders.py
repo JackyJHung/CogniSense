@@ -347,6 +347,30 @@ def dismiss(
 # TREND
 # =============================================================================
 
+def prospective_split(
+    db: Session, user_id: int, window_days: int, now: datetime | None = None,
+) -> tuple[int, list[float], list[float]]:
+    """(answered checks, baseline scores, recent scores) for one user.
+
+    Recent is the last `window_days`; baseline is everything answered before.
+    Shared with the risk report so both read the reminder checks the same way.
+    """
+    checks = (
+        db.query(ReminderCheck.prospective_score, ReminderCheck.responded_at)
+        .filter(ReminderCheck.user_id == user_id)
+        .filter(ReminderCheck.prospective_score.isnot(None))
+        .order_by(ReminderCheck.responded_at.asc())
+        .all()
+    )
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=window_days)
+    recent, baseline = [], []
+    for score, responded_at in checks:
+        if responded_at is None:
+            continue
+        (recent if responded_at.replace(tzinfo=timezone.utc) >= cutoff else baseline).append(score)
+    return len(checks), baseline, recent
+
+
 @router.get("/{user_id}/prospective-score", response_model=ProspectiveScoreOut)
 def prospective_score(
     user_id: int,

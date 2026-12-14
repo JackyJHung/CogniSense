@@ -105,9 +105,16 @@ class BehavioralScorer:
     def __init__(self, ckpt_path: Path = BEHAV_CKPT, device: str = "cpu"):
         self.device = torch.device(device)
         self.model = BehavioralBiomarkerMLP().to(self.device)
-        if ckpt_path.exists():
-            state = torch.load(ckpt_path, map_location=self.device)
-            self.model.load_state_dict(state)
+        # No checkpoint means no trained model. Running the freshly initialised
+        # network instead would return random numbers dressed as a score, so
+        # refuse, and let the caller fall back to its documented heuristic.
+        # Train with: python -m app.ml.train_models
+        if not ckpt_path.exists():
+            raise FileNotFoundError(
+                f"No trained behavioral checkpoint at {ckpt_path}; run `python -m app.ml.train_models`"
+            )
+        state = torch.load(ckpt_path, map_location=self.device)
+        self.model.load_state_dict(state)
         self.model.eval()
 
     @torch.no_grad()

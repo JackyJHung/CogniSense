@@ -126,6 +126,17 @@ def _run_lightweight_migrations(bind: Engine):
         with bind.begin() as conn:
             conn.execute(text("ALTER TABLE users ADD COLUMN email_verified_at DATETIME"))
 
+    # evening_checkins self-report columns (sleep, mood, feeling unwell). All
+    # nullable: earlier check-ins simply have no answer, which the trajectory
+    # analysis treats as "not reported", never as a bad night.
+    evening_cols = {c["name"] for c in inspector.get_columns("evening_checkins")}
+    for name, sql_type in (
+        ("sleep_hours", "FLOAT"), ("mood", "INTEGER"), ("feeling_unwell", "BOOLEAN"),
+    ):
+        if name not in evening_cols:
+            with bind.begin() as conn:
+                conn.execute(text(f"ALTER TABLE evening_checkins ADD COLUMN {name} {sql_type}"))
+
     # One account per address, so "reset the account for this email" is never
     # ambiguous. A partial index lets any number of rows keep email NULL --
     # a plain UNIQUE would collide on the second null in some backends.

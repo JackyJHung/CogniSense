@@ -28,6 +28,7 @@ from app.ml.risk_comparison import (
     build_risk_comparison,
     personalized_suggestions,
 )
+from app.routes.reminders import prospective_split
 from app.timezones import local_date, zone_for
 
 
@@ -64,6 +65,7 @@ def get_risk_comparison(
     # 0%" to every new account -- and the period itself for a missing
     # baseline, which compared it with itself and reported no change. Both are
     # "can't tell yet", and analyze_trajectory now says so.
+    n_checks, pm_baseline, pm_recent = prospective_split(db, user.id, window_days, _now())
     payload = build_risk_comparison(
         age=user.age,
         gender=user.gender,
@@ -71,6 +73,10 @@ def get_risk_comparison(
         recent_scores=period.recent,
         baseline_scores=period.baseline,
         total_checkins=period.scored_days,
+        recent_confounded=period.recent_confounded,
+        prospective_baseline=pm_baseline,
+        prospective_recent=pm_recent,
+        prospective_checks=n_checks,
     )
     return RiskComparisonOut(**payload)
 
@@ -114,7 +120,12 @@ def get_trend(
     zone = zone_for(user)
     day_scores = load_day_scores(db, user.id, zone)
     period = split_period(day_scores, local_date(_now(), zone), days)
-    traj = analyze_trajectory(period.recent, period.baseline, period.scored_days)
+    # Same confounded-day check as the risk report, so the two cannot disagree
+    # about the daily-score trajectory.
+    traj = analyze_trajectory(
+        period.recent, period.baseline, period.scored_days,
+        recent_confounded=period.recent_confounded,
+    )
 
     points = [
         TrendPoint(

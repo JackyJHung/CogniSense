@@ -43,17 +43,17 @@ is reported as inconclusive rather than as reassurance -- see `TrajectoryResult
 """
 
 from __future__ import annotations
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Optional
 import random
-
-import numpy as np
 
 from app.data.research_benchmarks import (
     compute_benchmark,
     LANCET_2024_RISK_FACTORS,
     NON_DIAGNOSTIC_DISCLAIMER,
 )
+from app.memory.prospective import MIN_CHECKS_FOR_TREND, prospective_trajectory
 from core.stats import MetricCI, bootstrap_delta_ci, bootstrap_stat_ci
 
 
@@ -93,6 +93,7 @@ def analyze_trajectory(
     baseline_scores: list[float],
     total_checkins: int,
     random_state: int = 42,
+    recent_confounded: Optional[Sequence[bool]] = None,
 ) -> TrajectoryResult:
     """
     recent_scores: one score per day in the period being judged (0..1)
@@ -100,10 +101,63 @@ def analyze_trajectory(
         14 (0..1). May be empty -- then there is nothing to compare with, and
         the answer is inconclusive; never pass the recent scores in its place.
     total_checkins: days with a scored check-in, all time.
+    recent_confounded: optional, aligned with recent_scores; True where the
+        user reported feeling unwell or sleeping very little. A warning must
+        survive with those days removed -- see _confound_check.
 
     Returns a TrajectoryResult whose `elevated_concern` flag is only set when
     the evidence supports it -- see the module docstring.
     """
+    result = _analyze(recent_scores, baseline_scores, total_checkins, random_state)
+    if result.elevated_concern and recent_confounded and any(recent_confounded):
+        result = _confound_check(
+            result, recent_scores, baseline_scores, total_checkins,
+            random_state, recent_confounded,
+        )
+    return result
+
+
+def _confound_check(
+    result: TrajectoryResult,
+    recent_scores: list[float],
+    baseline_scores: list[float],
+    total_checkins: int,
+    random_state: int,
+    recent_confounded: Sequence[bool],
+) -> TrajectoryResult:
+    """Re-run the test without confounded days; downgrade if the warning goes away.
+
+    Poor sleep and acute illness lower recall the next day. A drop carried by
+    those days is real, but it is not evidence of cognitive change, and telling
+    someone to see a doctor about memory because they had flu for a week is the
+    false alarm this whole module is built to avoid. If too few clean days
+    remain to judge, that is also "can't tell yet", not "fine".
+    """
+    clean = [s for s, c in zip(recent_scores, recent_confounded) if not c]
+    n_conf = len(recent_scores) - len(clean)
+    clean_result = _analyze(clean, baseline_scores, total_checkins, random_state)
+    if clean_result.elevated_concern:
+        return result
+    days = "day" if n_conf == 1 else "days"
+    result.elevated_concern = False
+    result.reason = None
+    result.inconclusive = True
+    result.inconclusive_reason = (
+        f"Your recent scores are lower, but {n_conf} of the {len(recent_scores)} "
+        f"{days} behind that were days you reported feeling unwell or sleeping "
+        f"under 5 hours. Without them, the drop is not clear enough to call. "
+        f"Poor sleep and illness lower memory scores on their own, so keep "
+        f"checking in on ordinary days."
+    )
+    return result
+
+
+def _analyze(
+    recent_scores: list[float],
+    baseline_scores: list[float],
+    total_checkins: int,
+    random_state: int,
+) -> TrajectoryResult:
     current = bootstrap_stat_ci(
         recent_scores, name="recent_avg", random_state=random_state
     )
@@ -264,6 +318,65 @@ def personalized_suggestions(
     return suggestions
 
 
+@dataclass
+class ProspectiveAssessment:
+    n_checks: int
+    change: Optional[MetricCI]
+    concern: bool
+    note: Optional[str]
+
+
+def assess_prospective(
+    baseline: Sequence[float],
+    recent: Sequence[float],
+    n_checks: int,
+    random_state: int = 42,
+) -> ProspectiveAssessment:
+    """Judge the reminder checks by the same rule as the daily scores.
+
+    Prospective memory (remembering to do what you meant to) often slips before
+    the retrospective recall the evening test measures, so it is reported
+    beside the daily-score trajectory and can raise the warning on its own. It
+    is NOT mixed into the daily score: that would change the inputs every
+    stored score was computed from.
+    """
+    if n_checks == 0:
+        return ProspectiveAssessment(0, None, False, None)
+    if n_checks < MIN_CHECKS_FOR_TREND or not baseline or not recent:
+        return ProspectiveAssessment(
+            n_checks, None, False,
+            f"{n_checks} reminder check(s) answered so far. A trend needs at least "
+            f"{MIN_CHECKS_FOR_TREND}, with some before this period.",
+        )
+    change = prospective_trajectory(list(baseline), list(recent), random_state=random_state)
+    if not change.is_estimable:
+        return ProspectiveAssessment(
+            n_checks, change, False,
+            "Not enough answered reminder checks on both sides to compare yet.",
+        )
+    concern = (
+        change.value is not None
+        and change.value <= -WARNING_SCORE_DROP_THRESHOLD
+        and change.excludes(0.0)
+    )
+    if concern:
+        note = (
+            f"You have been remembering fewer of your own reminders without "
+            f"prompting: about {abs(change.value) * 100:.0f}% fewer than earlier "
+            f"(95% CI {change.ci_low * 100:+.0f}% to {change.ci_high * 100:+.0f}%). "
+            f"The whole range is below zero."
+        )
+    elif change.excludes(0.0):
+        note = "Your reminder recall has changed by more than day-to-day variation, but not by enough to flag."
+    else:
+        note = "Your reminder recall is within normal day-to-day variation."
+    return ProspectiveAssessment(n_checks, change, concern, note)
+
+
+def _pct_or_none(value: Optional[float]) -> Optional[float]:
+    return None if value is None else round(value * 100, 1)
+
+
 def build_risk_comparison(
     age: int,
     gender: str,
@@ -271,13 +384,24 @@ def build_risk_comparison(
     recent_scores: list[float],
     baseline_scores: list[float],
     total_checkins: int,
+    recent_confounded: Optional[Sequence[bool]] = None,
+    prospective_baseline: Sequence[float] = (),
+    prospective_recent: Sequence[float] = (),
+    prospective_checks: int = 0,
 ) -> dict:
     """
     Returns a dict ready to be serialized as RiskComparisonOut.
     """
-    traj = analyze_trajectory(recent_scores, baseline_scores, total_checkins)
+    traj = analyze_trajectory(
+        recent_scores, baseline_scores, total_checkins,
+        recent_confounded=recent_confounded,
+    )
+    pm = assess_prospective(prospective_baseline, prospective_recent, prospective_checks)
     bench = compute_benchmark(age, gender, race)  # type: ignore[arg-type]
-    suggestions = personalized_suggestions(age, traj.elevated_concern)
+
+    elevated = traj.elevated_concern or pm.concern
+    reasons = [r for r in (traj.reason, pm.note if pm.concern else None) if r]
+    suggestions = personalized_suggestions(age, elevated)
 
     return {
         # None, not 0.0, when the period has no scored days: a new user used to
@@ -299,10 +423,17 @@ def build_risk_comparison(
         "n_scored_days": traj.current.n,
         "peer_expected_prevalence_pct": round(bench.combined_expected_prevalence * 100, 2),
         "scd_peer_prevalence_pct": round(bench.scd_peer_prevalence * 100, 2),
-        "elevated_concern": traj.elevated_concern,
-        "concern_reason": traj.reason,
+        "elevated_concern": elevated,
+        "concern_reason": " ".join(reasons) if reasons else None,
         "inconclusive": traj.inconclusive,
         "inconclusive_reason": traj.inconclusive_reason,
+        "confounded_days": sum(1 for c in (recent_confounded or []) if c),
+        "prospective_checks": pm.n_checks,
+        "prospective_change_pct": _pct_or_none(pm.change.value if pm.change else None),
+        "prospective_change_ci_low_pct": _pct_or_none(pm.change.ci_low if pm.change else None),
+        "prospective_change_ci_high_pct": _pct_or_none(pm.change.ci_high if pm.change else None),
+        "prospective_concern": pm.concern,
+        "prospective_note": pm.note,
         "suggestions": suggestions,
         "citations": bench.citations,
         "disclaimer": NON_DIAGNOSTIC_DISCLAIMER,
