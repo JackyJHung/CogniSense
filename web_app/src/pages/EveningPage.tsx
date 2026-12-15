@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
 import { Label } from "@/components/ui/Label";
 import { GroupedList, ListRow } from "@/components/ui/List";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Disclaimer } from "@/components/Disclaimer";
 import { api, ApiError, type EveningCheckin } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -36,6 +37,11 @@ export function EveningPage() {
   }, [morning]);
   const [recalled, setRecalled] = useState("");
   const [answers, setAnswers] = useState<Record<number, string>>({});
+  // Optional self-report. Poor sleep and illness lower memory scores on their
+  // own; the report uses these to check a drop is not just a bad week.
+  const [sleepHours, setSleepHours] = useState("");
+  const [mood, setMood] = useState<number>(0);
+  const [unwell, setUnwell] = useState<"" | "yes" | "no">("");
   const [result, setResult] = useState<EveningCheckin | null>(null);
   const [alreadySubmitted, setAlreadySubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -94,6 +100,9 @@ export function EveningPage() {
         morning_checkin_id: morning.id,
         recalled_activities: recalled.trim(),
         association_responses: responses,
+        sleep_hours: sleepHours.trim() === "" ? null : Number(sleepHours),
+        mood: mood || null,
+        feeling_unwell: unwell === "" ? null : unwell === "yes",
       });
       setResult(ev);
     } catch (err) {
@@ -223,6 +232,58 @@ export function EveningPage() {
               </motion.li>
             ))}
           </ul>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>How was today?</CardTitle>
+            <CardDescription>
+              Optional. A short night or feeling unwell can lower scores for reasons that have nothing to do with
+              memory, so the report takes these into account.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Label htmlFor="sleep-hours">Hours slept last night</Label>
+              <Input
+                id="sleep-hours"
+                type="number"
+                inputMode="decimal"
+                min={0}
+                max={16}
+                step={0.5}
+                value={sleepHours}
+                onChange={(e) => setSleepHours(e.target.value)}
+                placeholder="e.g. 7"
+                className="w-28"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-body text-label">Mood</span>
+              <SegmentedControl<number>
+                label="Mood"
+                value={mood}
+                onChange={setMood}
+                options={[
+                  { value: 1, label: "Low" },
+                  { value: 3, label: "Okay" },
+                  { value: 5, label: "Good" },
+                ]}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-body text-label">Feeling unwell today?</span>
+              <SegmentedControl<"" | "yes" | "no">
+                label="Feeling unwell today"
+                value={unwell}
+                onChange={setUnwell}
+                options={[
+                  { value: "no", label: "No" },
+                  { value: "yes", label: "Yes" },
+                ]}
+              />
+            </div>
+          </CardContent>
         </Card>
 
         {error && <p className="px-1 text-subhead text-danger">{error}</p>}

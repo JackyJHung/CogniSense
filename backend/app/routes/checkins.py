@@ -1,6 +1,5 @@
 """Check-in endpoints: morning (plan + image presentation), midday (light recall), evening (recall + test)."""
 
-import random
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Optional
@@ -19,7 +18,8 @@ from app.schemas import (
     EveningCheckinCreate, EveningCheckinOut,
 )
 from app.data.research_benchmarks import NON_DIAGNOSTIC_DISCLAIMER
-from app.ml.behavioral_model import activity_overlap, build_behavioral_feature_vector
+from app.item_selection import RECENT_MORNINGS, recent_exposure, select_associations
+from app.scoring import UnpresentedAssociation, score_evening
 from app.timezones import day_bounds_utc, local_date, zone_for
 
 
@@ -170,7 +170,24 @@ def create_morning_checkin(
     if len(all_assocs) < N_ASSOCIATIONS:
         raise HTTPException(status_code=500, detail="Image-association pool is under-seeded")
 
-    chosen = random.sample(all_assocs, N_ASSOCIATIONS)
+    # Least-recently-seen items first, never two with the same cue word: see
+    # app/item_selection.py for the practice-effect and ambiguity reasons.
+    recent_sets = [
+        row.presented_associations
+        for row in (
+            db.query(MorningCheckin.presented_associations)
+            .filter(MorningCheckin.user_id == user.id)
+            .order_by(MorningCheckin.timestamp.desc())
+            .limit(RECENT_MORNINGS)
+            .all()
+        )
+    ]
+    try:
+        chosen = select_associations(
+            all_assocs, N_ASSOCIATIONS, exposure=recent_exposure(recent_sets),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
     presented_payload = [
         {"id": a.id, "object_name": a.object_name, "cue_word": a.cue_word, "image_path": a.image_path}
         for a in chosen
@@ -288,6 +305,9 @@ def _evening_to_out(evening: EveningCheckin) -> EveningCheckinOut:
         daily_cognitive_score=evening.daily_cognitive_score,
         behavioral_biomarker_score=evening.behavioral_biomarker_score,
         speech_biomarker_score=evening.speech_biomarker_score,
+        sleep_hours=evening.sleep_hours,
+        mood=evening.mood,
+        feeling_unwell=evening.feeling_unwell,
         disclaimer=NON_DIAGNOSTIC_DISCLAIMER,
     )
 
@@ -339,108 +359,65 @@ def create_evening_checkin(
             },
         )
 
-    # -------- Grade image-association test --------
-    presented = {p["id"]: p for p in morning.presented_associations}
-    graded = []
-    latencies = []
-    correct_count = 0
+    # Baseline latency: the user's first 14 evenings, or a 1500 ms default.
+    prior_latencies = [
+        row.avg_response_latency_ms
+        for row in (
+            db.query(EveningCheckin.avg_response_latency_ms)
+            .filter(EveningCheckin.user_id == user.id)
+            .filter(EveningCheckin.avg_response_latency_ms.isnot(None))
+            .order_by(EveningCheckin.timestamp.asc())
+            .limit(14)
+            .all()
+        )
+    ]
 
-    for resp in payload.association_responses:
-        expected = presented.get(resp.association_id)
-        if expected is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Association {resp.association_id} was not presented this morning",
-            )
-        is_correct = resp.user_answer.strip().lower() == expected["object_name"].strip().lower()
-        if is_correct:
-            correct_count += 1
-        latencies.append(resp.response_latency_ms)
-        graded.append({
-            "association_id": resp.association_id,
-            "cue_word": expected["cue_word"],
-            "expected_answer": expected["object_name"],
-            "user_answer": resp.user_answer,
-            "correct": is_correct,
-            "response_latency_ms": resp.response_latency_ms,
-        })
-
-    assoc_accuracy = correct_count / max(len(graded), 1)
-    avg_latency = int(sum(latencies) / len(latencies)) if latencies else 0
-
-    # -------- Grade activity recall --------
-    act_recall_accuracy = activity_overlap(morning.planned_activities, payload.recalled_activities)
-
-    # -------- Behavioral biomarker score --------
-    # For baseline latency, use the user's rolling average when available; otherwise 1500ms default
-    prior_evenings = (
-        db.query(EveningCheckin)
-        .filter(EveningCheckin.user_id == user.id)
-        .filter(EveningCheckin.avg_response_latency_ms.isnot(None))
-        .order_by(EveningCheckin.timestamp.asc())
-        .limit(14)
-        .all()
-    )
-    baseline_latency = (
-        int(sum(e.avg_response_latency_ms for e in prior_evenings) / len(prior_evenings))
-        if prior_evenings else 1500
-    )
-
-    checkin_consistency = min(user.cumulative_checkin_count + 1, 30) / 30.0
-
-    # Latency variance within this evening's test
-    if len(latencies) >= 2:
-        mean_l = sum(latencies) / len(latencies)
-        var = sum((l - mean_l) ** 2 for l in latencies) / len(latencies)
-        # Normalize by mean^2 => unitless, then clip
-        lat_var = min(var / (mean_l ** 2 + 1), 1.0) if mean_l > 0 else 0.0
-    else:
-        lat_var = 0.0
+    # The behavioral model is loaded lazily and only handed over if it loads;
+    # a missing checkpoint makes scoring fall back to the documented heuristic
+    # instead of running an untrained network (see app/scoring.py).
+    try:
+        from app.ml.behavioral_model import build_behavioral_feature_vector
+        model = _get_behavioral_scorer().score
+    except Exception as e:
+        print(f"[behav] model unavailable, using heuristic: {e}")
+        model, build_behavioral_feature_vector = None, None
 
     # No client records audio yet, so there is usually no speech measurement.
-    # The composite still needs a value in that slot, and a neutral 0.75 stands
-    # in -- but only inside the calculation. What is stored and shown as the
-    # speech biomarker is the measurement or nothing: a placeholder presented
-    # as a result would be a number nobody measured.
-    speech_measured = morning.speech_biomarker_score
-    speech_score = speech_measured if speech_measured is not None else 0.75
-
-    feats = build_behavioral_feature_vector(
-        activity_recall_accuracy=act_recall_accuracy,
-        association_accuracy=assoc_accuracy,
-        avg_response_latency_ms=avg_latency,
-        baseline_latency_ms=baseline_latency,
-        recalled_text=payload.recalled_activities,
-        latency_variance=lat_var,
-        checkin_consistency=checkin_consistency,
-        speech_biomarker_score=speech_score,
-    )
-
+    # score_evening uses a neutral value inside the composite only; what is
+    # stored and shown is the measurement or nothing.
     try:
-        behav_score = _get_behavioral_scorer().score(feats)
-    except Exception as e:
-        print(f"[behav] scoring failed: {e}")
-        # Fallback heuristic if model not yet trained
-        behav_score = 0.5 * assoc_accuracy + 0.3 * act_recall_accuracy + 0.2 * speech_score
-
-    # Composite daily score: weighted average of association accuracy, behavioral model, speech
-    daily_score = round(
-        0.45 * behav_score + 0.35 * assoc_accuracy + 0.20 * speech_score,
-        3,
-    )
+        result = score_evening(
+            presented=morning.presented_associations,
+            responses=payload.association_responses,
+            planned_activities=morning.planned_activities,
+            recalled_activities=payload.recalled_activities,
+            prior_latencies_ms=prior_latencies,
+            prior_checkin_count=user.cumulative_checkin_count,
+            speech_measured=morning.speech_biomarker_score,
+            behavioral_model=model,
+            build_features=build_behavioral_feature_vector,
+        )
+    except UnpresentedAssociation as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    daily_score = result.daily_score
 
     # -------- Persist --------
     evening = EveningCheckin(
         user_id=user.id,
         morning_checkin_id=morning.id,
         recalled_activities=payload.recalled_activities,
-        activity_recall_accuracy=round(act_recall_accuracy, 3),
-        association_responses=graded,
-        association_accuracy=round(assoc_accuracy, 3),
-        avg_response_latency_ms=avg_latency,
-        behavioral_biomarker_score=round(behav_score, 3),
-        speech_biomarker_score=None if speech_measured is None else round(speech_measured, 3),
+        activity_recall_accuracy=round(result.activity_recall_accuracy, 3),
+        association_responses=result.graded,
+        association_accuracy=round(result.association_accuracy, 3),
+        avg_response_latency_ms=result.avg_latency_ms,
+        behavioral_biomarker_score=round(result.behavioral_score, 3),
+        speech_biomarker_score=(
+            None if result.speech_measured is None else round(result.speech_measured, 3)
+        ),
         daily_cognitive_score=daily_score,
+        sleep_hours=payload.sleep_hours,
+        mood=payload.mood,
+        feeling_unwell=payload.feeling_unwell,
     )
     db.add(evening)
 

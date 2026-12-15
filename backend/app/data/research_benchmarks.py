@@ -34,6 +34,10 @@ PRIMARY SOURCES
 [7] World Health Organization. Dementia fact sheet. 2025.
     https://www.who.int/news-room/fact-sheets/detail/dementia
 
+[8] Alzheimer's Association. 2025 Alzheimer's Disease Facts and Figures.
+    Alzheimer's & Dementia. 2025;21(4):e70235.
+    https://pmc.ncbi.nlm.nih.gov/articles/PMC12040760/
+
 CAVEAT: All prevalence figures reflect U.S. population-level estimates among
 adults aged 65+ (except where noted). They are clinical-symptom-based and may
 overestimate biomarker-confirmed AD by 15-30% per [1]. Under-diagnosis among
@@ -74,7 +78,11 @@ RACE_PREVALENCE_65_PLUS = {
     "prefer_not":      0.103,
 }
 
-# Relative-risk multipliers vs. non-Hispanic white [1,3]
+# Literature relative risk vs. non-Hispanic white [1,3]. REFERENCE ONLY: these
+# are the "about twice / about 1.5 times as likely" figures quoted across many
+# studies, and they do not match the prevalence table above (13.8 / 10.3 is
+# 1.34, not 2.0). They are kept for display and analytics; compute_benchmark()
+# does not use them. See RACE_PREVALENCE_RATIO.
 RACE_RELATIVE_RISK = {
     "black":       2.0,   # ~2x more likely than whites [1,3]
     "hispanic":    1.5,   # ~1.5x more likely than whites [1,3]
@@ -84,6 +92,26 @@ RACE_RELATIVE_RISK = {
     "other":       1.0,
     "prefer_not":  1.0,
 }
+
+# Overall share of U.S. adults 65+ with Alzheimer's dementia: about 1 in 9 [8].
+OVERALL_PREVALENCE_65_PLUS = 0.11
+
+# The multiplier compute_benchmark() applies, derived from the SAME table it
+# describes: each group's 65+ prevalence divided by the all-groups 65+
+# prevalence. Normalising against the population average, not against White,
+# matters because AGE_PREVALENCE is itself an all-groups average. Multiplying
+# an all-groups figure by a "vs. White" ratio counts every non-White group's
+# excess twice and shifts White users below their true rate. With this ratio,
+# the population-weighted average of the adjusted figures stays close to the
+# age-band figure it started from. Assumes the ratio is roughly constant across
+# age bands, which is the best the published tables support.
+RACE_PREVALENCE_RATIO = {
+    race: round(prev / OVERALL_PREVALENCE_65_PLUS, 3)
+    for race, prev in RACE_PREVALENCE_65_PLUS.items()
+}
+# Unspecified race: no adjustment at all, rather than the White rate.
+RACE_PREVALENCE_RATIO["other"] = 1.0
+RACE_PREVALENCE_RATIO["prefer_not"] = 1.0
 
 
 # -----------------------------------------------------------------------------
@@ -105,18 +133,38 @@ SCD_PREVALENCE_BY_RACE = {
 
 # -----------------------------------------------------------------------------
 # GENDER / SEX DIFFERENCES
-# Roughly two-thirds of U.S. Americans 65+ living with Alzheimer's are women [1].
-# Women also have higher lifetime risk at age 65 (~1 in 5) vs. men (~1 in 10) [1].
+# About 12% of U.S. women and 10% of U.S. men aged 65+ have Alzheimer's
+# dementia, and almost two-thirds of cases are women [8]. That gap is mostly
+# LONGEVITY: women live longer and age is the largest risk factor. Most U.S.
+# incidence studies find no meaningful sex difference at a given age [8].
 # WHO: women carry disproportionate disease burden globally [7].
+#
+# CogniSense already conditions on age band, so the sex gap is already inside
+# AGE_PREVALENCE. Multiplying by a further "women are 1.2x" factor counted
+# longevity twice. Within an age band the multiplier is therefore 1.0 for
+# everyone; the sex figures stay here as context for the report.
 # -----------------------------------------------------------------------------
 
-GENDER_RELATIVE_RISK = {
-    "female":       1.20,   # Slightly elevated age-adjusted risk [1,7]
-    "male":         1.00,
-    "nonbinary":    1.10,   # Midpoint default; Brady et al. 2024 shows higher risk for TGD adults
-    "other":        1.10,
-    "prefer_not":   1.10,
+SEX_PREVALENCE_65_PLUS = {
+    "female": 0.12,   # [8]
+    "male":   0.10,   # [8]
 }
+
+GENDER_WITHIN_AGE_BAND_MULTIPLIER = {
+    "female":       1.0,
+    "male":         1.0,
+    "nonbinary":    1.0,   # No age-specific prevalence data; Brady et al. 2024 covers risk scores only
+    "other":        1.0,
+    "prefer_not":   1.0,
+}
+
+# Backwards-compatible name, now holding the within-age-band multipliers.
+GENDER_RELATIVE_RISK = GENDER_WITHIN_AGE_BAND_MULTIPLIER
+
+# No adjusted figure may exceed this. The highest published age-by-race cell
+# (Black adults 85+, CHAP) is a little under half, so anything above it means
+# the multipliers have compounded past what any study observed.
+MAX_EXPECTED_PREVALENCE = 0.50
 
 
 # -----------------------------------------------------------------------------
@@ -262,19 +310,23 @@ def get_age_group_prevalence(age: int) -> float:
 
 def compute_benchmark(age: int, gender: Gender, race: Race) -> RiskBenchmark:
     """
-    Compute the expected ADRD prevalence for a user's demographic group by
-    combining age-band prevalence with race and gender relative-risk
-    multipliers.
+    Compute the expected ADRD prevalence for a user's demographic group:
+    the age-band prevalence, scaled by the race prevalence ratio (normalised to
+    the population average) and the within-age-band sex multiplier (1.0, see
+    the GENDER section above), capped at MAX_EXPECTED_PREVALENCE.
 
     This is a population-level reference only -- NOT a personal diagnosis.
     """
     age_prev = get_age_group_prevalence(age)
-    race_rr = RACE_RELATIVE_RISK.get(race, 1.0)
-    gender_rr = GENDER_RELATIVE_RISK.get(gender, 1.0)
+    race_ratio = RACE_PREVALENCE_RATIO.get(race, 1.0)
+    gender_mult = GENDER_WITHIN_AGE_BAND_MULTIPLIER.get(gender, 1.0)
 
-    race_adjusted = age_prev * race_rr
-    gender_adjusted = age_prev * gender_rr
-    combined = age_prev * race_rr * gender_rr
+    def cap(value: float) -> float:
+        return min(value, MAX_EXPECTED_PREVALENCE)
+
+    race_adjusted = cap(age_prev * race_ratio)
+    gender_adjusted = cap(age_prev * gender_mult)
+    combined = cap(age_prev * race_ratio * gender_mult)
 
     scd = SCD_PREVALENCE_BY_RACE.get(race, 0.096)
 
@@ -286,6 +338,7 @@ def compute_benchmark(age: int, gender: Gender, race: Race) -> RiskBenchmark:
         scd_peer_prevalence=round(scd, 4),
         citations=[
             "Alzheimer's Association 2024 Facts and Figures (Alz & Dementia 20:3708-3821)",
+            "Alzheimer's Association 2025 Facts and Figures (Alz & Dementia 21:e70235)",
             "Matthews et al. 2019 (Alz & Dementia 15:17-24)",
             "CDC MMWR 2023;72(10):249-255",
             "Livingston et al. 2024 Lancet Commission (Lancet 404:572-628)",

@@ -7,6 +7,37 @@ All notable changes to CogniSense. The format follows
 CogniSense is a research and self-tracking tool, **not a medical diagnostic
 device**. Its scoring models are demo models trained on synthetic data.
 
+## [Unreleased]
+
+### Fixed
+
+- Peer benchmarks no longer double-count. Race multipliers were "vs. White"
+  ratios applied to an all-groups age-band figure, and a 1.2x female factor
+  counted longevity that the age band already holds; an 85-year-old Hispanic
+  woman came out at 60%. Ratios are now each group's prevalence over the
+  all-groups average, sex does not change the figure within an age band, and
+  no figure exceeds 50%.
+- With no trained checkpoint, the models used to score with randomly
+  initialised weights. They now refuse to load, and scoring falls back to the
+  documented heuristic.
+- Image answers were exact string matches, so "mug", "a cup", "cups" and small
+  typos counted as forgotten. Grading now accepts articles, plurals,
+  same-object synonyms and typos on words of 4+ letters.
+- Two images with the same cue word ("time" for watch and clock) could appear
+  in one morning, leaving one cue with two right answers.
+
+### Added
+
+- Practice-effect handling: images rotate toward the least recently seen, and
+  the first 3 days are left out of the baseline when enough history exists.
+- Optional sleep, mood and feeling-unwell questions on the evening test. A
+  warning must survive with poor-sleep and sick days removed.
+- Prospective-memory trend in the risk report, which can raise the warning on
+  its own under the same interval rule.
+- `app/scoring.py`: the evening scoring calculation, out of the route and
+  testable without the web stack.
+- `dev.py`: one-command setup, run and test on Windows, macOS and Linux.
+
 ## [1.0.0] — 2026-09-26
 
 The first release: a self-hostable backend, a web app that installs on phones,

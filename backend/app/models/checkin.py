@@ -1,6 +1,6 @@
 """Check-in ORM models: records of daily morning, midday, and evening sessions."""
 
-from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Text, JSON
+from sqlalchemy import Boolean, Column, Integer, String, Float, DateTime, ForeignKey, Text, JSON
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 from app.database import Base
@@ -77,5 +77,13 @@ class EveningCheckin(Base):
 
     # Combined daily cognitive score
     daily_cognitive_score = Column(Float, nullable=True)
+
+    # Optional self-report, asked once at the evening test. Poor sleep and acute
+    # illness lower recall for reasons that have nothing to do with cognitive
+    # decline; the trajectory analysis uses these to check whether an apparent
+    # drop survives without those days (app/ml/risk_comparison.py).
+    sleep_hours = Column(Float, nullable=True)        # last night, 0-16
+    mood = Column(Integer, nullable=True)             # 1 (low) to 5 (good)
+    feeling_unwell = Column(Boolean, nullable=True)   # ill, in pain, or medicated today
 
     user = relationship("User", backref="evening_checkins")

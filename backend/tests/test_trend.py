@@ -254,7 +254,9 @@ def test_steady_scores_are_neither_a_warning_nor_inconclusive(env):
     _history(db, 0.80, 0.80)
 
     t = trend(client)
-    assert t["baseline_days"] == 14 and t["n_scored_days"] == 14
+    # 14 days before the period, minus the 3-day practice warm-up
+    # (app/daily_scores.py WARMUP_DAYS).
+    assert t["baseline_days"] == 11 and t["n_scored_days"] == 14
     assert t["elevated_concern"] is False and t["inconclusive"] is False
     assert t["change_ci_low_pct"] <= 0 <= t["change_ci_high_pct"]
 

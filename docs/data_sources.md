@@ -32,6 +32,12 @@ Every benchmark number in `backend/app/data/research_benchmarks.py` traces back 
 
 > Women disproportionately affected: higher disability-adjusted life years and mortality. Approximately two-thirds of U.S. Americans 65+ living with Alzheimer's are women (per Alzheimer's Association 2024).
 
+**Alzheimer's Association.** 2025 Alzheimer's Disease Facts and Figures. *Alzheimer's & Dementia.* 2025;21(4):e70235.
+
+> About 12% of women and 10% of men aged 65+ have Alzheimer's dementia. The difference is attributed mainly to longevity; most U.S. incidence studies find no meaningful sex difference at a given age.
+
+How CogniSense uses this: the benchmark already conditions on age band, so sex does not change the expected prevalence within a band (`GENDER_WITHIN_AGE_BAND_MULTIPLIER` is 1.0). Race multipliers are each group's 65+ prevalence divided by the all-groups figure (about 11%), not ratios against White, so the age-band average is preserved. See `backend/app/data/research_benchmarks.py`.
+
 **Brady B, Eramudugolla R, Huque MH, et al.** Sex and gender differences in risk scores for dementia and Alzheimer's disease among cisgender, transgender, and non-binary adults. *Alzheimer's & Dementia.* 2024. DOI: 10.1002/alz.13317.
 
 ## Modifiable risk factors (Phase 1 suggestion engine)

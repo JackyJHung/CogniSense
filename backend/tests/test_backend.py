@@ -274,3 +274,51 @@ def test_evening_test_is_taken_once(client):
     # Nothing was stored for the retake.
     days = [p for p in client.get(f"/reports/trend/{uid}").json()["points"] if p["attempts"]]
     assert len(days) == 1 and days[0]["attempts"] == 1
+
+
+def test_evening_accepts_self_report_and_grades_synonyms(client):
+    """Sleep/illness self-report is stored, and a synonym counts as recalled."""
+    r = client.post("/users/signup", json={
+        "username": "selfreport_user", "password": "abcdefgh", "age": 71, "gender": "female",
+        "race": "white", "wake_time": "07:00:00", "sleep_time": "22:00:00",
+    })
+    auth = r.json()
+    client.headers["Authorization"] = f"Bearer {auth['token']}"
+    uid = auth["user"]["id"]
+
+    morning = client.post("/checkins/morning", json={
+        "user_id": uid, "planned_activities": "garden, groceries",
+    }).json()
+    cues = morning["presented_associations"]
+    assert len({a["cue_word"] for a in cues}) == len(cues), "no two items share a cue"
+
+    synonyms = {"cup": "mug", "cat": "kitten", "dog": "puppy", "phone": "cellphone",
+                "glasses": "spectacles", "jacket": "coat", "keys": "key"}
+    ev = client.post("/checkins/evening", json={
+        "user_id": uid,
+        "morning_checkin_id": morning["id"],
+        "recalled_activities": "garden groceries",
+        "association_responses": [
+            {"association_id": a["id"],
+             "user_answer": "  The " + synonyms.get(a["object_name"], a["object_name"]).upper(),
+             "response_latency_ms": 1500}
+            for a in cues
+        ],
+        "sleep_hours": 4.5,
+        "mood": 3,
+        "feeling_unwell": False,
+    })
+    assert ev.status_code == 201, ev.text
+    body = ev.json()
+    assert body["association_accuracy"] == 1.0
+    assert body["sleep_hours"] == 4.5 and body["mood"] == 3 and body["feeling_unwell"] is False
+
+    bad = client.post("/checkins/evening", json={
+        "user_id": uid, "morning_checkin_id": morning["id"], "recalled_activities": "x",
+        "association_responses": [], "mood": 9,
+    })
+    assert bad.status_code == 422, "mood is 1 to 5"
+
+    rc = client.get(f"/reports/risk-comparison/{uid}").json()
+    assert rc["confounded_days"] == 1, "under 5 hours of sleep marks the day"
+    assert rc["prospective_checks"] == 0

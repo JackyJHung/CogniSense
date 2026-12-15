@@ -244,6 +244,10 @@ export interface EveningCheckin {
   daily_cognitive_score: number | null;
   behavioral_biomarker_score: number | null;
   speech_biomarker_score: number | null;
+  /** Optional self-report; null = not reported. */
+  sleep_hours?: number | null;
+  mood?: number | null;
+  feeling_unwell?: boolean | null;
   disclaimer: string;
 }
 
@@ -273,6 +277,17 @@ export interface RiskComparison {
    *  all-clear. */
   inconclusive: boolean;
   inconclusive_reason: string | null;
+
+  /** Days in the period the user reported feeling unwell or sleeping under 5 h. */
+  confounded_days?: number;
+
+  /** Prospective memory (reminder checks), judged by the same interval rule. */
+  prospective_checks?: number;
+  prospective_change_pct?: number | null;
+  prospective_change_ci_low_pct?: number | null;
+  prospective_change_ci_high_pct?: number | null;
+  prospective_concern?: boolean;
+  prospective_note?: string | null;
 
   suggestions: string[];
   citations: string[];
